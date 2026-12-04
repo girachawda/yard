@@ -466,6 +466,21 @@ RSpec.describe YARD::Tags::TypesExplainer do
     it "fails on any unrecognized character" do
       parse_fail "$"
     end
+
+    it "names the unrecognized character in the error" do
+      expect { parse("Foo, $") }.to raise_error(SyntaxError, "invalid character at $")
+    end
+
+    it "reports error positions as byte offsets" do
+      expect { parse("'é', , Foo") }.to raise_error(SyntaxError, "expecting name, got ',' at 7")
+      expect { parse("'日本' & & Foo") }.to raise_error(SyntaxError, "expecting name, got '&' at 12")
+      expect { parse("Hash{'é' => A, , B}") }.to raise_error(SyntaxError, /got ',' at 17\z/)
+    end
+
+    it "parses types without StringScanner" do
+      hide_const("StringScanner")
+      expect(parse("Array<String>, Hash{Symbol => #to_s}, 'é' | :sym").size).to eq 4
+    end
   end
 
   describe ".explain" do

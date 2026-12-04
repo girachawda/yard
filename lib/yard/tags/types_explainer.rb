@@ -1,5 +1,4 @@
 # frozen_string_literal: true
-require 'strscan'
 
 module YARD
   module Tags
@@ -263,12 +262,25 @@ module YARD
           :parse_end => nil
         }
 
+        # The types in {TOKENS} that have a pattern, in the same order.
+        TOKEN_TYPES = TOKENS.keys.select {|type| TOKENS[type] }.freeze
+
+        # The patterns of {TOKENS} as one pattern that matches one token at
+        # the parser's position in the string (`\G`). It tries the patterns
+        # in the order of {TOKENS}, and group N captures the Nth type in
+        # {TOKEN_TYPES}. Named groups keep any unnamed group in a token's
+        # pattern from taking a group number.
+        TOKEN_PATTERN = /\G(?:#{TOKEN_TYPES.map {|type| "(?<#{type}>#{TOKENS[type]})" }.join('|')})/
+
         def self.parse(string)
           new(string).parse
         end
 
         def initialize(string)
-          @scanner = StringScanner.new(string)
+          # Each MatchData would otherwise make its own frozen copy of the string.
+          @string = string.frozen? ? string : string.dup.freeze
+          @length = string.length
+          @index = 0
         end
 
         # @return [Array(Boolean, Array<Type>)] - finished, types
@@ -327,13 +339,13 @@ module YARD
               raise SyntaxError, "expecting END, got name '#{token}'" if name
               name = token
             when :intersect
-              raise SyntaxError, "expecting name, got '&' at #{@scanner.pos}" if name.nil?
+              raise SyntaxError, "expecting name, got '&' at #{pos}" if name.nil?
               type = create_type(name) unless type
               intersection_conjuncts << type
               name = nil
               type = nil
             when :type_next
-              raise SyntaxError, "expecting name, got '#{token}' at #{@scanner.pos}" if name.nil?
+              raise SyntaxError, "expecting name, got '#{token}' at #{pos}" if name.nil?
               type = create_type(name) unless type
               slot = finish_intersection(intersection_conjuncts, type)
               slot = finish_group(slot_conjuncts, slot) if slot_pipe
@@ -343,7 +355,7 @@ module YARD
               name = nil
               type = nil
             when :union
-              raise SyntaxError, "expecting name, got '|' at #{@scanner.pos}" if name.nil?
+              raise SyntaxError, "expecting name, got '|' at #{pos}" if name.nil?
               type = create_type(name) unless type
               combined = finish_intersection(intersection_conjuncts, type)
               intersection_conjuncts = []
@@ -375,20 +387,29 @@ module YARD
         # @return [Array<Type>]
         def parse_with_handlers
           loop do
-            found = false
-            TOKENS.each do |token_type, match|
-              # TODO: cleanup this code.
-              # rubocop:disable Lint/AssignmentInCondition
-              next unless (match.nil? && @scanner.eos?) || (match && token = @scanner.scan(match))
-              found = true
-              # @type [Array<Type>]
-              finished, types = yield(token_type, token)
-              return types if finished
-              break
+            if (match_data = TOKEN_PATTERN.match(@string, @index))
+              group = 1
+              group += 1 until match_data.begin(group)
+              token_type = TOKEN_TYPES[group - 1]
+              token = match_data[0]
+              @index = match_data.end(0)
+            elsif @index == @length
+              token_type = :parse_end
+              token = nil
+            else
+              raise SyntaxError, "invalid character at #{@string.byteslice(pos, 1)}"
             end
-            raise SyntaxError, "invalid character at #{@scanner.peek(1)}" unless found
+            # @type [Array<Type>]
+            finished, types = yield(token_type, token)
+            return types if finished
           end
           nil
+        end
+
+        # @return [Integer] the byte offset of the parser's position in the
+        #   string, which error messages report
+        def pos
+          @string[0, @index].bytesize
         end
 
         def parse_hash_collection(name)
@@ -418,14 +439,14 @@ module YARD
               raise SyntaxError, "expecting END, got name '#{token}'" if key_name
               key_name = token
             when :intersect
-              raise SyntaxError, "expecting name, got '&' at #{@scanner.pos}" if key_name.nil?
+              raise SyntaxError, "expecting name, got '&' at #{pos}" if key_name.nil?
               key_type = create_type(key_name) unless key_type
               intersection_conjuncts << key_type
               key_name = nil
               key_type = nil
             when :type_next, :union
               # ',' and '|' are synonyms here, as everywhere outside '(...)'
-              raise SyntaxError, "expecting name, got '#{token}' at #{@scanner.pos}" if key_name.nil?
+              raise SyntaxError, "expecting name, got '#{token}' at #{pos}" if key_name.nil?
               finalize_key.call
             when :fixed_collection_start, :collection_start
               key_name ||= "Array"
